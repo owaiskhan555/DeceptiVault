@@ -1,381 +1,301 @@
-import pandas as pd
+import base64
+import json
 import streamlit as st
 
-from hdnax import compute_security_metrics, decrypt_hdnax, encrypt_hdnax
+from hdnax_engine import (
+    decrypt_multiblock_hdnax,
+    encrypt_multiblock_hdnax,
+    run_cryptanalysis_lab,
+)
+from vault_db import (
+    clear_soc_logs,
+    delete_vault,
+    get_soc_logs,
+    get_vault_by_name,
+    init_db,
+    list_vaults,
+    log_soc_event,
+    save_vault,
+)
 
 st.set_page_config(
-    page_title="DeceptiVault | H-DNA-X Security",
-    page_icon=":material/shield_lock:",
+    page_title="DeceptiVault Pro v2 | H-DNA-X Security Platform",
+    page_icon="🛡️",
     layout="wide",
-    initial_sidebar_state="expanded",
 )
 
+init_db()
 
-def _init_session_state() -> None:
-    """Initializes all session-state keys in one predictable place."""
-    defaults = {
-        "vault_packet": None,
-        "last_secret": "",
-        "last_password": "",
-        "last_decrypted": None,
-        "audit_metrics": None,
-        "packet_input": "",
-        "custom_guesses": [],
-    }
-    for key, value in defaults.items():
-        if key not in st.session_state:
-            st.session_state[key] = value
+# Seed an initial sample vault if database is empty so live testing works immediately
+if not list_vaults():
+    seed_records = [
+        {
+            "Record ID": "REC-001",
+            "Service / Asset": "AWS Production Root",
+            "Username / Identity": "root-ops@enterprise.io",
+            "Secret / Token / PIN": "AKIA99482710XM",
+            "Environment": "Production",
+            "Last Rotated": "2026-12-15",
+        },
+        {
+            "Record ID": "REC-002",
+            "Service / Asset": "UBL Corporate Treasury",
+            "Username / Identity": "treasury.lead@fin.pk",
+            "Secret / Token / PIN": "PIN-9482 (Auth: 774)",
+            "Environment": "Finance",
+            "Last Rotated": "2026-12-20",
+        },
+        {
+            "Record ID": "REC-003",
+            "Service / Asset": "Production PostgreSQL",
+            "Username / Identity": "pg_master_cluster",
+            "Secret / Token / PIN": "pg_live_99a4f81c20e1",
+            "Environment": "Core-DB",
+            "Last Rotated": "2026-12-22",
+        },
+    ]
+    envelope = json.dumps({"vault_type": "records", "records": seed_records}).encode("utf-8")
+    encrypted = encrypt_multiblock_hdnax("Karachi@2026", envelope)
+    save_vault(
+        "Enterprise_Prod_Vault",
+        "Cloud & DevOps",
+        encrypted["block_count"],
+        encrypted["packet_b64"],
+    )
 
+st.title("🛡️ DeceptiVault Pro v2 — Multi-Block Hyperchaotic Honey-Encryption Platform")
+st.caption("Engine: **Multi-Block H-DNA-X** | Storage: **Persistent SQLite3** | Defense: **Synthetic Decoy Engine & Silent SOC Telemetry**")
 
-_init_session_state()
+tab1, tab2, tab3, tab4 = st.tabs([
+    "1. Vault Builder & File Encryptor",
+    "2. Stealth Vault Unlock (Zero-Oracle)",
+    "3. Silent SOC Threat Monitor",
+    "4. 4-Test Cryptanalysis Attack Lab",
+])
 
-# ---------------------------------------------------------
-# Sidebar: System telemetry & architecture overview
-# ---------------------------------------------------------
-with st.sidebar:
-    st.markdown("### :material/shield_lock: DeceptiVault")
-    st.caption("H-DNA-X cryptographic operations console")
-
-    vp = st.session_state.vault_packet
-    if vp:
-        st.badge("Vault active", icon=":material/lock:", color="green")
-        block_bytes = len(vp["raw_cipher"])
-        st.table(
-            {
-                "Cipher block": f"{block_bytes} bytes",
-                "DNA strand": f"{len(vp['dna_sequence'])} bases",
-                "Salt size": "128-bit (16 B)",
-                "Salt (prefix)": f"`{vp['salt_hex'][:12]}...`",
-            },
-            border="horizontal",
-            width="stretch",
-        )
-    else:
-        st.badge("Awaiting encryption", icon=":material/lock_open:", color="gray")
-        st.caption("Encrypt a secret in the vault tab to activate the honey-trap simulator and audit panel.")
-
-    with st.expander("H-DNA-X 5-stage pipeline", icon=":material/account_tree:"):
-        st.markdown(
-            "1. **DTE honey-trap encoding** — Uniform 16 B / 32 B blocks with random padding\n"
-            "2. **SHA-512 key derivation** — 128-bit salt mixed with master password\n"
-            "3. **2D-LSCM hyperchaos** — 500-round transient burn-in keystream\n"
-            "4. **Dynamic DNA coding** — 8 Watson-Crick complementary rules\n"
-            "5. **Algebraic DNA-XOR-CBC** — Chained DNA diffusion across blocks"
-        )
-
-    st.caption("InfoSec notice: H-DNA-X never exposes a decryption failure oracle.")
-
-# ---------------------------------------------------------
-# Header
-# ---------------------------------------------------------
-st.title("DeceptiVault — anti-brute-force secret manager", icon=":material/shield_lock:")
-st.caption("Powered by the custom **H-DNA-X** (Hyperchaotic DNA-Based Honey Encryption) algorithm.")
-st.markdown(
-    ":blue-badge[:material/enhanced_encryption: H-DNA-X] "
-    ":green-badge[:material/security: Honey encryption] "
-    ":violet-badge[:material/biotech: Watson-Crick DNA-CBC] "
-    ":orange-badge[:material/shuffle: IND-CPA salted]"
-)
-
-tab1, tab2, tab3 = st.tabs(
-    [
-        ":material/lock: Encrypt & decrypt vault",
-        ":material/bug_report: Live honey-trap attack simulator",
-        ":material/monitoring: Cryptographic audit panel",
-    ],
-    key="vault_tabs",
-    on_change="rerun",
-)
-
-# ---------------------------------------------------------
-# TAB 1: Encrypt & Decrypt
-# ---------------------------------------------------------
+# =====================================================================
+# TAB 1: Multi-Record Vault Builder & Arbitrary File Encryptor
+# =====================================================================
 with tab1:
-    if tab1.open:
-        col1, col2 = st.columns(2, gap="medium")
+    st.subheader("Create & Encrypt Multi-Block SQLite Vaults or Sensitive Files")
+    c_left, c_right = st.columns([1.35, 1])
 
-        with col1:
-            with st.container(border=True):
-                st.subheader("Lock a secret", icon=":material/lock:")
-                st.caption("Encode and seal a secret (up to 29 UTF-8 bytes) inside an H-DNA-X vault packet.")
-
-                secret_input = st.text_input(
-                    "Secret to protect (max 29 chars / 29 UTF-8 bytes)",
-                    value="UBL-Pin-9482",
-                    max_chars=29,
-                    key="secret_input",
-                )
-                secret_byte_len = len(secret_input.encode("utf-8"))
-                if secret_byte_len > 29:
-                    st.warning(
-                        f"Input uses {secret_byte_len} UTF-8 bytes; H-DNA-X safely truncates at 29 UTF-8 bytes.",
-                        icon=":material/warning:",
-                    )
-                elif secret_input and not secret_input.isprintable():
-                    st.warning(
-                        "Secret contains non-printable characters that cannot be stored in the vault.",
-                        icon=":material/warning:",
-                    )
-
-                master_pass = st.text_input(
-                    "Master password",
-                    value="Karachi@2026",
-                    type="password",
-                    key="master_pass",
-                    help="Click the eye icon to reveal or mask the password.",
-                )
-
-                if st.button(
-                    "Encrypt with H-DNA-X",
-                    type="primary",
-                    icon=":material/enhanced_encryption:",
-                    width="stretch",
-                    key="encrypt_btn",
-                ):
-                    if secret_input and master_pass:
-                        try:
-                            result = encrypt_hdnax(master_pass, secret_input)
-                            st.session_state.vault_packet = result
-                            st.session_state.last_secret = secret_input
-                            st.session_state.last_password = master_pass
-                            st.session_state.packet_input = result["packet_b64"]
-                            st.session_state.last_decrypted = None
-                            st.session_state.audit_metrics = None
-                            st.success(
-                                "Secret locked inside Hyperchaotic DNA-CBC vault.",
-                                icon=":material/check_circle:",
-                            )
-                        except ValueError as exc:
-                            st.error(str(exc), icon=":material/error:")
-                    else:
-                        st.warning(
-                            "Please enter both a secret and a master password.",
-                            icon=":material/warning:",
-                        )
-
-                if st.session_state.vault_packet:
-                    vp = st.session_state.vault_packet
-                    st.markdown("**Generated 128-bit salt (hex)**")
-                    st.code(vp["salt_hex"], language=None)
-                    st.markdown("**DNA-encoded cipher strand (A, C, G, T)**")
-                    st.code(vp["dna_sequence"], language=None)
-                    st.markdown("**Final transmitted packet (Base64)**")
-                    st.code(vp["packet_b64"], language=None)
-
-        with col2:
-            with st.container(border=True):
-                st.subheader("Unlock vault", icon=":material/lock_open:")
-                st.caption("Test authorized vs. wrong passwords against any H-DNA-X packet.")
-
-                packet_input = st.text_area(
-                    "Ciphertext packet (Base64)",
-                    height=110,
-                    key="packet_input",
-                    placeholder="Encrypt a secret on the left or paste a Base64 H-DNA-X packet...",
-                )
-                try_pass = st.text_input(
-                    "Candidate password",
-                    value="Karachi@2026",
-                    type="password",
-                    key="try_pass",
-                    help="Click the eye icon to reveal or mask the candidate password.",
-                )
-
-                if st.button(
-                    "Decrypt packet",
-                    icon=":material/key:",
-                    width="stretch",
-                    key="decrypt_btn",
-                ):
-                    if packet_input.strip() and try_pass:
-                        try:
-                            output = decrypt_hdnax(try_pass, packet_input.strip())
-                            st.session_state.last_decrypted = output
-                        except ValueError as exc:
-                            st.session_state.last_decrypted = None
-                            st.error(str(exc), icon=":material/error:")
-                    else:
-                        st.warning(
-                            "Provide both ciphertext packet and candidate password.",
-                            icon=":material/warning:",
-                        )
-
-                if st.session_state.last_decrypted is not None:
-                    with st.container(border=True):
-                        st.markdown("**Decrypted output**")
-                        st.code(st.session_state.last_decrypted, language=None)
-                        st.caption(
-                            "Notice: H-DNA-X never throws a 'Wrong Password' error—wrong keys seamlessly resolve to believable decoys."
-                        )
-
-# ---------------------------------------------------------
-# TAB 2: Live Honey-Trap Simulator
-# ---------------------------------------------------------
-with tab2:
-    if tab2.open:
-        st.subheader("Simulated offline dictionary / brute-force attack", icon=":material/bug_report:")
-        st.write(
-            "Watch how an attacker testing common passwords receives **believable fake credentials** on every single guess—giving zero feedback on whether the password was right or wrong."
+    with c_left:
+        vault_name = st.text_input("Vault Identifier Name", value="Corp_Secrets_2026")
+        vault_cat = st.selectbox(
+            "Security Classification",
+            ["Cloud & DevOps", "Financial & Banking", "Enterprise Credentials", "Confidential Document"],
+        )
+        payload_mode = st.radio(
+            "Payload Type",
+            ["Multi-Record Credential Table", "Arbitrary File Upload (.txt, .csv, .json, .pdf)"],
+            horizontal=True,
         )
 
-        if not st.session_state.vault_packet:
-            st.warning(
-                "First encrypt a secret in the Encrypt & decrypt vault tab to run the live attack simulation.",
-                icon=":material/warning:",
-            )
-        else:
-            pkt = st.session_state.vault_packet["packet_b64"]
-            real_pw = st.session_state.last_password
-
-            base_guesses = [
-                "123456",
-                "password123",
-                "admin@123",
-                "Karachi@2025",  # Off by 1 digit
-                "karachi@2026",  # Off by 1 uppercase letter
-                real_pw,         # Actual Master Password
-                "qwerty786",
-                "pakistan123",
-            ]
-            # Preserve exact order while avoiding duplicate rows if real_pw matches a preset guess
-            attacker_guesses = list(dict.fromkeys([*base_guesses, *st.session_state.custom_guesses]))
-
-            rows = []
-            decoy_count = 0
-            for guess in attacker_guesses:
-                recovered = decrypt_hdnax(guess, pkt)
-                is_real = guess == real_pw
-                if not is_real:
-                    decoy_count += 1
-                rows.append(
-                    {
-                        "Attacker password guess": guess,
-                        "H-DNA-X decrypted output": recovered,
-                        "System behavior": (
-                            "Real secret (Authorized)"
-                            if is_real
-                            else "Honey-trap decoy (Attacker fooled)"
-                        ),
-                    }
-                )
-
-            k1, k2, k3 = st.columns(3)
-            k1.metric("Password guesses tested", len(rows), border=True, height="stretch")
-            k2.metric("Honey-trap decoys served", decoy_count, border=True, height="stretch")
-            k3.metric("Error oracle leaks", 0, border=True, height="stretch")
-
-            with st.container(border=True):
-                st.dataframe(
-                    pd.DataFrame(rows),
-                    hide_index=True,
-                    width="stretch",
-                    alt="Simulated dictionary attack outcomes showing believable decoy secrets for wrong passwords",
-                )
-
-            with st.container(horizontal=True, vertical_alignment="bottom"):
-                extra_guess = st.text_input(
-                    "Test an additional attacker guess",
-                    placeholder="e.g. Admin@2026",
-                    key="extra_attacker_guess",
-                )
-                if st.button("Add guess to simulation", icon=":material/add:", key="add_guess_btn"):
-                    if extra_guess and extra_guess not in attacker_guesses:
-                        st.session_state.custom_guesses.append(extra_guess)
-                        st.rerun()
-
-# ---------------------------------------------------------
-# TAB 3: Cryptographic Security Metrics
-# ---------------------------------------------------------
-with tab3:
-    if tab3.open:
-        header_col, action_col = st.columns([4, 1], vertical_alignment="center")
-        with header_col:
-            st.subheader("Live empirical security proof", icon=":material/monitoring:")
-        with action_col:
-            resample_clicked = st.button(
-                "Re-sample audit",
-                icon=":material/refresh:",
-                width="stretch",
-                key="resample_audit_btn",
-                disabled=not bool(st.session_state.vault_packet),
-            )
-
-        if not st.session_state.vault_packet:
-            st.warning(
-                "Encrypt a secret in the Encrypt & decrypt vault tab first to compute live cryptographic metrics.",
-                icon=":material/warning:",
-            )
-        else:
-            if st.session_state.audit_metrics is None or resample_clicked:
-                st.session_state.audit_metrics = compute_security_metrics(
-                    st.session_state.last_password,
-                    st.session_state.last_secret,
-                )
-
-            metrics = st.session_state.audit_metrics
-            m1, m2, m3 = st.columns(3)
-            m1.metric(
-                "Shannon entropy",
-                f"{metrics['entropy']} / 8.00 bits",
-                "Near theoretical max",
-                border=True,
-                height="stretch",
-            )
-            m2.metric(
-                "1-bit key avalanche effect",
-                f"{metrics['avalanche_pct']}%",
-                "Ideal ~50.0%",
-                border=True,
-                height="stretch",
-            )
-            m3.metric(
-                "IND-CPA ciphertext diff",
-                f"{metrics['ind_cpa_pct']}%",
-                "Probabilistic salt",
-                border=True,
-                height="stretch",
-            )
-
-            dist_df = pd.DataFrame(
+        raw_envelope_bytes = b""
+        if payload_mode == "Multi-Record Credential Table":
+            st.markdown("**Add / Edit Multiple Credential Records (Arbitrary Length):**")
+            default_rows = [
                 {
-                    "Byte value": [str(i) for i in range(256)],
-                    "Frequency": metrics["byte_distribution"],
-                }
-            )
-            covered_bytes = sum(1 for count in metrics["byte_distribution"] if count > 0)
+                    "Record ID": "REC-101",
+                    "Service / Asset": "Cloudflare Production WAF",
+                    "Username / Identity": "secops@domain.com",
+                    "Secret / Token / PIN": "cf_tok_88a19c44e01b22",
+                    "Environment": "Edge-Sec",
+                    "Last Rotated": "2026-12-26",
+                },
+                {
+                    "Record ID": "REC-102",
+                    "Service / Asset": "Stripe Live Payment Gateway",
+                    "Username / Identity": "billing_gateway",
+                    "Secret / Token / PIN": "whsec_7190ab34cd88ef12",
+                    "Environment": "Payments",
+                    "Last Rotated": "2026-12-25",
+                },
+            ]
+            edited_rows = st.data_editor(default_rows, num_rows="dynamic", use_container_width=True)
+            raw_envelope_bytes = json.dumps({"vault_type": "records", "records": edited_rows}).encode("utf-8")
+        else:
+            uploaded_doc = st.file_uploader("Upload Any File to Encrypt with Multi-Block H-DNA-X")
+            if uploaded_doc is not None:
+                file_bytes = uploaded_doc.read()
+                raw_envelope_bytes = json.dumps({
+                    "vault_type": "file",
+                    "filename": uploaded_doc.name,
+                    "content_b64": base64.b64encode(file_bytes).decode("ascii"),
+                }).encode("utf-8")
+                st.info(f"Loaded `{uploaded_doc.name}` ({len(file_bytes):,} bytes)")
 
-            with st.container(border=True):
-                st.markdown("**Chaotic keystream byte frequency distribution (0–255)**")
-                st.echarts_chart(
-                    {
-                        "tooltip": {"trigger": "axis"},
-                        "grid": {"left": "5%", "right": "4%", "top": "12%", "bottom": "14%", "containLabel": True},
-                        "dataset": {"source": dist_df},
-                        "xAxis": {
-                            "type": "category",
-                            "name": "Byte value (0–255)",
-                            "nameLocation": "middle",
-                            "nameGap": 26,
-                        },
-                        "yAxis": {
-                            "type": "value",
-                            "name": "Frequency",
-                        },
-                        "series": [
-                            {
-                                "type": "bar",
-                                "name": "Byte frequency",
-                                "encode": {"x": "Byte value", "y": "Frequency"},
-                                "markLine": {
-                                    "symbol": "none",
-                                    "data": [{"yAxis": 4.0, "name": "Uniform ideal (4.0)"}],
-                                },
-                            }
-                        ],
-                    },
-                    height=340,
-                    alt="Chaotic keystream byte frequency distribution across 256 possible byte values",
+        master_pw = st.text_input("Master Vault Password", value="Karachi@2026", type="password")
+
+        if st.button("Encrypt & Commit to SQLite Vault", type="primary", use_container_width=True):
+            if not vault_name.strip() or not master_pw or not raw_envelope_bytes:
+                st.warning("Provide a vault name, master password, and payload data.")
+            else:
+                res = encrypt_multiblock_hdnax(master_pw, raw_envelope_bytes)
+                save_vault(vault_name.strip(), vault_cat, res["block_count"], res["packet_b64"])
+                st.success(
+                    f"Vault `{vault_name.strip()}` encrypted into **{res['block_count']} blocks ({res['cipher_len']} bytes)** and saved to SQLite!"
                 )
-                st.caption(
-                    f"1,024-byte keystream sample — {covered_bytes}/256 unique byte values observed (uniform expected mean: 4.00 per byte)."
+                st.markdown("**128-bit Salt (Hex):**")
+                st.code(res["salt_hex"])
+                st.markdown("**Leading DNA-CBC Cipher Strand Preview:**")
+                st.code(res["dna_preview"])
+                st.download_button(
+                    label="Export Portable .hdnax Encrypted Vault File",
+                    data=res["packet_b64"].encode("ascii"),
+                    file_name=f"{vault_name.strip()}.hdnax",
+                    mime="text/plain",
                 )
+
+    with c_right:
+        st.subheader("Persistent SQLite Vault Registry")
+        all_vaults = list_vaults()
+        if all_vaults:
+            st.dataframe(all_vaults, use_container_width=True, hide_index=True)
+            del_target = st.selectbox("Select Vault to Remove", [v["vault_name"] for v in all_vaults])
+            if st.button("Delete Selected Vault", use_container_width=True):
+                delete_vault(del_target)
+                st.rerun()
+        else:
+            st.info("No vaults stored in SQLite yet.")
+
+# =====================================================================
+# TAB 2: Stealth Vault Unlock (Zero-Error Honey-Trap Resolution)
+# =====================================================================
+with tab2:
+    st.subheader("Stealth Vault Unlock Portal (Zero-Oracle Architecture)")
+    st.write(
+        "Enter the **correct password** to retrieve your real records/files, or enter **any wrong password** "
+        "to observe how the front-end seamlessly serves a **multi-row synthetic decoy database** with zero error hints "
+        "while silently logging an intrusion alert in Tab 3."
+    )
+
+    unlock_source = st.radio(
+        "Ciphertext Source",
+        ["SQLite Stored Vault", "Upload .hdnax Vault File"],
+        horizontal=True,
+    )
+
+    target_packet = ""
+    target_label = ""
+
+    if unlock_source == "SQLite Stored Vault":
+        vault_list = list_vaults()
+        if vault_list:
+            selected_name = st.selectbox("Select Encrypted Vault", [v["vault_name"] for v in vault_list])
+            v_obj = get_vault_by_name(selected_name)
+            if v_obj:
+                target_packet = v_obj["cipher_packet_b64"]
+                target_label = selected_name
+                st.caption(f"Category: `{v_obj['category']}` | Encrypted Size: `{v_obj['block_count']} blocks ({v_obj['block_count'] * 16} bytes)`")
+    else:
+        hdnax_file = st.file_uploader("Upload .hdnax Encrypted File", type=["hdnax", "txt"])
+        if hdnax_file is not None:
+            target_packet = hdnax_file.read().decode("ascii").strip()
+            target_label = hdnax_file.name
+
+    candidate_pw = st.text_input("Enter Vault Password", value="Karachi@2026", key="unlock_pw")
+
+    if st.button("Unlock Vault", type="primary"):
+        if not target_packet or not candidate_pw:
+            st.warning("Select a vault and enter a password.")
+        else:
+            decoded_bytes, is_authentic, fp = decrypt_multiblock_hdnax(candidate_pw, target_packet)
+            # Silent SOC logging (attacker never sees whether is_authentic was True or False)
+            log_soc_event(target_label, unlock_source, candidate_pw, is_authentic, fp)
+
+            envelope = json.loads(decoded_bytes.decode("utf-8"))
+            # Intentionally identical UI banner regardless of right or wrong password!
+            st.success(f"Vault `{target_label}` Unlocked — Session Active")
+
+            if envelope.get("vault_type") == "file":
+                restored_bytes = base64.b64decode(envelope["content_b64"].encode("ascii"))
+                st.info(f"Decrypted File Ready: **{envelope['filename']}** ({len(restored_bytes):,} bytes)")
+                st.download_button(
+                    label=f"Download {envelope['filename']}",
+                    data=restored_bytes,
+                    file_name=envelope["filename"],
+                )
+            else:
+                records = envelope.get("records", [])
+                st.dataframe(records, use_container_width=True, hide_index=True)
+
+# =====================================================================
+# TAB 3: Silent SOC Threat Monitor (Blue-Team Telemetry)
+# =====================================================================
+with tab3:
+    st.subheader("Silent Security Operations Center (SOC) Intrusion Telemetry")
+    st.write(
+        "Every unlock attempt is silently audited here. When an attacker triggers a Honey-Trap Decoy in Tab 2, "
+        "the front-end reveals nothing—while this SOC console captures the intrusion event."
+    )
+
+    logs = get_soc_logs()
+    total_events = len(logs)
+    decoy_alerts = sum(1 for row in logs if row["resolution_mode"] == "HONEY_TRAP_DECOY_SERVED")
+    auth_events = total_events - decoy_alerts
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Total Vault Access Events", total_events)
+    m2.metric("Honey-Trap Intrusions Caught", decoy_alerts, delta="Silent Decoy Served" if decoy_alerts else None, delta_color="inverse")
+    m3.metric("Verified Authentic Unlocks", auth_events)
+
+    if logs:
+        st.dataframe(logs, use_container_width=True, hide_index=True)
+        if st.button("Clear SOC Audit Logs"):
+            clear_soc_logs()
+            st.rerun()
+    else:
+        st.info("No vault unlock telemetry recorded yet. Try unlocking a vault with right and wrong passwords in Tab 2.")
+
+# =====================================================================
+# TAB 4: 4-Test Cryptanalysis Attack Lab
+# =====================================================================
+with tab4:
+    st.subheader("Empirical Cryptanalysis & Adversarial Attack Bench")
+    st.write("Run 4 formal security tests directly against your Multi-Block H-DNA-X cipher engine.")
+
+    vault_list = list_vaults()
+    if not vault_list:
+        st.warning("Create at least one vault in Tab 1 first.")
+    else:
+        lab_vault_name = st.selectbox("Target Vault for Cryptanalysis", [v["vault_name"] for v in vault_list], key="lab_v")
+        lab_pw = st.text_input("Reference Password for Differential & Tamper Tests", value="Karachi@2026", key="lab_pw")
+
+        if st.button("Execute Full 4-Test Cryptanalysis Suite", type="primary"):
+            v_record = get_vault_by_name(lab_vault_name)
+            probe_bytes = json.dumps({"vault": lab_vault_name, "probe": "H-DNA-X-BENCHMARK"}).encode("utf-8")
+            report = run_cryptanalysis_lab(lab_pw, probe_bytes, v_record["cipher_packet_b64"])
+
+            # Row 1: Statistical & Differential Metrics
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Shannon Entropy", f"{report['entropy']} / 8.00", "Ideal ~7.99")
+            k2.metric(
+                "Chi-Square (χ²) Uniformity",
+                f"{report['chi_square']}",
+                "PASS (< 293.25)" if report["chi_passed"] else "HIGH",
+            )
+            k3.metric("1-Bit Key Avalanche", f"{report['avalanche_pct']}%", "Target ~50.0%")
+            k4.metric("NPCR / UACI", f"{report['npcr_pct']}% / {report['uaci_pct']}%", "Ideal 99.6% / 33.4%")
+
+            st.markdown("---")
+            col_a, col_b = st.columns(2)
+
+            with col_a:
+                st.markdown("**Test 1 — Byte Frequency Distribution (0–255 Uniformity):**")
+                st.bar_chart(report["byte_hist"])
+
+            with col_b:
+                st.markdown("**Test 4 — Active Ciphertext Bit-Flip Tamper Simulation:**")
+                st.info(
+                    f"Flipped 1 bit inside the middle of `{lab_vault_name}` ciphertext and decrypted with the **real** password:\n\n"
+                    f"- **Authentic Header Survived?** `{report['tamper_authentic']}` (DNA-CBC error propagation invalidated CRC)\n"
+                    f"- **System Response:** Released a `{report['tamper_decoy_rows']}`-row synthetic decoy table (Fingerprint `{report['tamper_fp']}`) with **zero parser crash**."
+                )
+
+            st.markdown("---")
+            st.markdown(
+                f"**Test 3 — Automated Offline Dictionary Attack ({report['guesses_tested']} Guesses Tested, `{report['errors_leaked']}` Error Oracles Leaked):**"
+            )
+            st.dataframe(report["sample_decoys"], use_container_width=True, hide_index=True)
