@@ -26,6 +26,11 @@ st.set_page_config(
 
 init_db()
 
+if "last_encrypt_result" not in st.session_state:
+    st.session_state.last_encrypt_result = None
+if "last_unlock_result" not in st.session_state:
+    st.session_state.last_unlock_result = None
+
 # Seed an initial sample vault if database is empty so live testing works immediately
 if not list_vaults():
     seed_records = [
@@ -55,12 +60,19 @@ if not list_vaults():
         },
     ]
     envelope = json.dumps({"vault_type": "records", "records": seed_records}).encode("utf-8")
-    encrypted = encrypt_multiblock_hdnax("Karachi@2026", envelope)
+    encrypted = encrypt_multiblock_hdnax(
+        "Karachi@2026",
+        envelope,
+        payload_type="records",
+        original_filename="",
+    )
     save_vault(
         "Enterprise_Prod_Vault",
         "Cloud & DevOps",
         encrypted["block_count"],
         encrypted["packet_b64"],
+        payload_type="records",
+        original_filename="",
     )
 
 st.title("🛡️ DeceptiVault Pro v2 — Multi-Block Hyperchaotic Honey-Encryption Platform")
@@ -93,6 +105,8 @@ with tab1:
         )
 
         raw_envelope_bytes = b""
+        payload_type = "records"
+        original_filename = ""
         if payload_mode == "Multi-Record Credential Table":
             st.markdown("**Add / Edit Multiple Credential Records (Arbitrary Length):**")
             default_rows = [
@@ -113,12 +127,14 @@ with tab1:
                     "Last Rotated": "2026-12-25",
                 },
             ]
-            edited_rows = st.data_editor(default_rows, num_rows="dynamic", use_container_width=True)
+            edited_rows = st.data_editor(default_rows, num_rows="dynamic", width="stretch")
             raw_envelope_bytes = json.dumps({"vault_type": "records", "records": edited_rows}).encode("utf-8")
         else:
+            payload_type = "file"
             uploaded_doc = st.file_uploader("Upload Any File to Encrypt with Multi-Block H-DNA-X")
             if uploaded_doc is not None:
                 file_bytes = uploaded_doc.read()
+                original_filename = uploaded_doc.name
                 raw_envelope_bytes = json.dumps({
                     "vault_type": "file",
                     "filename": uploaded_doc.name,
@@ -128,33 +144,53 @@ with tab1:
 
         master_pw = st.text_input("Master Vault Password", value="Karachi@2026", type="password")
 
-        if st.button("Encrypt & Commit to SQLite Vault", type="primary", use_container_width=True):
+        if st.button("Encrypt & Commit to SQLite Vault", type="primary", width="stretch"):
             if not vault_name.strip() or not master_pw or not raw_envelope_bytes:
                 st.warning("Provide a vault name, master password, and payload data.")
             else:
-                res = encrypt_multiblock_hdnax(master_pw, raw_envelope_bytes)
-                save_vault(vault_name.strip(), vault_cat, res["block_count"], res["packet_b64"])
-                st.success(
-                    f"Vault `{vault_name.strip()}` encrypted into **{res['block_count']} blocks ({res['cipher_len']} bytes)** and saved to SQLite!"
+                res = encrypt_multiblock_hdnax(
+                    master_pw,
+                    raw_envelope_bytes,
+                    payload_type=payload_type,
+                    original_filename=original_filename,
                 )
-                st.markdown("**128-bit Salt (Hex):**")
-                st.code(res["salt_hex"])
-                st.markdown("**Leading DNA-CBC Cipher Strand Preview:**")
-                st.code(res["dna_preview"])
-                st.download_button(
-                    label="Export Portable .hdnax Encrypted Vault File",
-                    data=res["packet_b64"].encode("ascii"),
-                    file_name=f"{vault_name.strip()}.hdnax",
-                    mime="text/plain",
+                save_vault(
+                    vault_name.strip(),
+                    vault_cat,
+                    res["block_count"],
+                    res["packet_b64"],
+                    payload_type=payload_type,
+                    original_filename=original_filename,
                 )
+                st.session_state.last_encrypt_result = {
+                    "vault_name": vault_name.strip(),
+                    "res": res,
+                }
+
+        if st.session_state.last_encrypt_result:
+            enc_info = st.session_state.last_encrypt_result
+            res = enc_info["res"]
+            st.success(
+                f"Vault `{enc_info['vault_name']}` encrypted into **{res['block_count']} blocks ({res['cipher_len']} bytes)** and saved to SQLite!"
+            )
+            st.markdown("**128-bit Salt (Hex):**")
+            st.code(res["salt_hex"])
+            st.markdown("**Leading DNA-CBC Cipher Strand Preview:**")
+            st.code(res["dna_preview"])
+            st.download_button(
+                label="Export Portable .hdnax Encrypted Vault File",
+                data=res["packet_b64"].encode("ascii"),
+                file_name=f"{enc_info['vault_name']}.hdnax",
+                mime="text/plain",
+            )
 
     with c_right:
         st.subheader("Persistent SQLite Vault Registry")
         all_vaults = list_vaults()
         if all_vaults:
-            st.dataframe(all_vaults, use_container_width=True, hide_index=True)
+            st.dataframe(all_vaults, width="stretch", hide_index=True)
             del_target = st.selectbox("Select Vault to Remove", [v["vault_name"] for v in all_vaults])
-            if st.button("Delete Selected Vault", use_container_width=True):
+            if st.button("Delete Selected Vault", width="stretch"):
                 delete_vault(del_target)
                 st.rerun()
         else:
@@ -179,6 +215,8 @@ with tab2:
 
     target_packet = ""
     target_label = ""
+    target_payload_type = "records"
+    target_filename = ""
 
     if unlock_source == "SQLite Stored Vault":
         vault_list = list_vaults()
@@ -188,38 +226,63 @@ with tab2:
             if v_obj:
                 target_packet = v_obj["cipher_packet_b64"]
                 target_label = selected_name
+                target_payload_type = v_obj.get("payload_type", "records")
+                target_filename = v_obj.get("original_filename", "")
                 st.caption(f"Category: `{v_obj['category']}` | Encrypted Size: `{v_obj['block_count']} blocks ({v_obj['block_count'] * 16} bytes)`")
     else:
         hdnax_file = st.file_uploader("Upload .hdnax Encrypted File", type=["hdnax", "txt"])
         if hdnax_file is not None:
-            target_packet = hdnax_file.read().decode("ascii").strip()
-            target_label = hdnax_file.name
+            try:
+                target_packet = hdnax_file.read().decode("ascii").strip()
+                target_label = hdnax_file.name
+            except UnicodeDecodeError:
+                st.error("Uploaded file is not a valid ASCII Base64 .hdnax vault packet.")
 
-    candidate_pw = st.text_input("Enter Vault Password", value="Karachi@2026", key="unlock_pw")
+    candidate_pw = st.text_input("Enter Vault Password", value="Karachi@2026", type="password", key="unlock_pw")
 
     if st.button("Unlock Vault", type="primary"):
         if not target_packet or not candidate_pw:
             st.warning("Select a vault and enter a password.")
         else:
-            decoded_bytes, is_authentic, fp = decrypt_multiblock_hdnax(candidate_pw, target_packet)
-            # Silent SOC logging (attacker never sees whether is_authentic was True or False)
-            log_soc_event(target_label, unlock_source, candidate_pw, is_authentic, fp)
-
-            envelope = json.loads(decoded_bytes.decode("utf-8"))
-            # Intentionally identical UI banner regardless of right or wrong password!
-            st.success(f"Vault `{target_label}` Unlocked — Session Active")
-
-            if envelope.get("vault_type") == "file":
-                restored_bytes = base64.b64decode(envelope["content_b64"].encode("ascii"))
-                st.info(f"Decrypted File Ready: **{envelope['filename']}** ({len(restored_bytes):,} bytes)")
-                st.download_button(
-                    label=f"Download {envelope['filename']}",
-                    data=restored_bytes,
-                    file_name=envelope["filename"],
+            try:
+                decoded_bytes, is_authentic, fp = decrypt_multiblock_hdnax(
+                    candidate_pw,
+                    target_packet,
+                    payload_type=target_payload_type,
+                    original_filename=target_filename,
                 )
-            else:
-                records = envelope.get("records", [])
-                st.dataframe(records, use_container_width=True, hide_index=True)
+                envelope = json.loads(decoded_bytes.decode("utf-8"))
+                resolved_type = envelope.get("vault_type", target_payload_type)
+
+                # Silent SOC logging (attacker never sees whether is_authentic was True or False)
+                log_soc_event(target_label, unlock_source, candidate_pw, is_authentic, fp, payload_type=resolved_type)
+
+                st.session_state.last_unlock_result = {
+                    "target_label": target_label,
+                    "resolved_type": resolved_type,
+                    "envelope": envelope,
+                }
+            except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
+                st.session_state.last_unlock_result = None
+                st.error(f"Unable to process ciphertext packet: {exc}")
+
+    if st.session_state.last_unlock_result:
+        unlocked = st.session_state.last_unlock_result
+        envelope = unlocked["envelope"]
+        # Intentionally identical UI banner regardless of right or wrong password!
+        st.success(f"Vault `{unlocked['target_label']}` Unlocked — Session Active")
+
+        if unlocked["resolved_type"] == "file":
+            restored_bytes = base64.b64decode(envelope["content_b64"].encode("ascii"))
+            st.info(f"Decrypted File Ready: **{envelope['filename']}** ({len(restored_bytes):,} bytes)")
+            st.download_button(
+                label=f"Download {envelope['filename']}",
+                data=restored_bytes,
+                file_name=envelope["filename"],
+            )
+        else:
+            records = envelope.get("records", [])
+            st.dataframe(records, width="stretch", hide_index=True)
 
 # =====================================================================
 # TAB 3: Silent SOC Threat Monitor (Blue-Team Telemetry)
@@ -242,7 +305,7 @@ with tab3:
     m3.metric("Verified Authentic Unlocks", auth_events)
 
     if logs:
-        st.dataframe(logs, use_container_width=True, hide_index=True)
+        st.dataframe(logs, width="stretch", hide_index=True)
         if st.button("Clear SOC Audit Logs"):
             clear_soc_logs()
             st.rerun()
@@ -265,37 +328,50 @@ with tab4:
 
         if st.button("Execute Full 4-Test Cryptanalysis Suite", type="primary"):
             v_record = get_vault_by_name(lab_vault_name)
-            probe_bytes = json.dumps({"vault": lab_vault_name, "probe": "H-DNA-X-BENCHMARK"}).encode("utf-8")
-            report = run_cryptanalysis_lab(lab_pw, probe_bytes, v_record["cipher_packet_b64"])
+            if not v_record or not lab_pw:
+                st.warning("Select an existing vault and provide a reference password.")
+            else:
+                probe_bytes = json.dumps({"vault": lab_vault_name, "probe": "H-DNA-X-BENCHMARK"}).encode("utf-8")
+                report = run_cryptanalysis_lab(lab_pw, probe_bytes, v_record["cipher_packet_b64"])
 
-            # Row 1: Statistical & Differential Metrics
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric("Shannon Entropy", f"{report['entropy']} / 8.00", "Ideal ~7.99")
-            k2.metric(
-                "Chi-Square (χ²) Uniformity",
-                f"{report['chi_square']}",
-                "PASS (< 293.25)" if report["chi_passed"] else "HIGH",
-            )
-            k3.metric("1-Bit Key Avalanche", f"{report['avalanche_pct']}%", "Target ~50.0%")
-            k4.metric("NPCR / UACI", f"{report['npcr_pct']}% / {report['uaci_pct']}%", "Ideal 99.6% / 33.4%")
-
-            st.markdown("---")
-            col_a, col_b = st.columns(2)
-
-            with col_a:
-                st.markdown("**Test 1 — Byte Frequency Distribution (0–255 Uniformity):**")
-                st.bar_chart(report["byte_hist"])
-
-            with col_b:
-                st.markdown("**Test 4 — Active Ciphertext Bit-Flip Tamper Simulation:**")
-                st.info(
-                    f"Flipped 1 bit inside the middle of `{lab_vault_name}` ciphertext and decrypted with the **real** password:\n\n"
-                    f"- **Authentic Header Survived?** `{report['tamper_authentic']}` (DNA-CBC error propagation invalidated CRC)\n"
-                    f"- **System Response:** Released a `{report['tamper_decoy_rows']}`-row synthetic decoy table (Fingerprint `{report['tamper_fp']}`) with **zero parser crash**."
+                # Row 1: Statistical & Differential Metrics
+                k1, k2, k3, k4 = st.columns(4)
+                k1.metric("Shannon Entropy", f"{report['entropy']} / 8.00", "Ideal ~7.99")
+                k2.metric(
+                    "Chi-Square (χ²) Uniformity",
+                    f"{report['chi_square']}",
+                    "PASS (< 293.25)" if report["chi_passed"] else "HIGH",
                 )
+                k3.metric("1-Bit Key Avalanche", f"{report['avalanche_pct']}%", "Target ~50.0%")
+                k4.metric("NPCR / UACI", f"{report['npcr_pct']}% / {report['uaci_pct']}%", "Ideal 99.6% / 33.4%")
 
-            st.markdown("---")
-            st.markdown(
-                f"**Test 3 — Automated Offline Dictionary Attack ({report['guesses_tested']} Guesses Tested, `{report['errors_leaked']}` Error Oracles Leaked):**"
-            )
-            st.dataframe(report["sample_decoys"], use_container_width=True, hide_index=True)
+                st.markdown("---")
+                col_a, col_b = st.columns(2)
+
+                with col_a:
+                    st.markdown("**Test 1 — Byte Frequency Distribution (0–255 Uniformity):**")
+                    st.bar_chart(report["byte_hist"])
+
+                with col_b:
+                    st.markdown("**Test 4 — Active Ciphertext Bit-Flip Tamper Simulation:**")
+                    if report.get("tamper_vault_type") == "file":
+                        tamper_response = (
+                            f"Released a format-matched synthetic decoy file (`{report.get('tamper_filename', '')}`, "
+                            f"Fingerprint `{report['tamper_fp']}`) with **zero parser crash**."
+                        )
+                    else:
+                        tamper_response = (
+                            f"Released a `{report['tamper_decoy_rows']}`-row synthetic decoy table "
+                            f"(Fingerprint `{report['tamper_fp']}`) with **zero parser crash**."
+                        )
+                    st.info(
+                        f"Flipped 1 bit inside the middle of `{lab_vault_name}` ciphertext and decrypted with the **real** password:\n\n"
+                        f"- **Authentic Header Survived?** `{report['tamper_authentic']}` (DNA-CBC error propagation invalidated CRC)\n"
+                        f"- **System Response:** {tamper_response}"
+                    )
+
+                st.markdown("---")
+                st.markdown(
+                    f"**Test 3 — Automated Offline Dictionary Attack ({report['guesses_tested']} Guesses Tested, `{report['errors_leaked']}` Error Oracles Leaked):**"
+                )
+                st.dataframe(report["sample_decoys"], width="stretch", hide_index=True)
