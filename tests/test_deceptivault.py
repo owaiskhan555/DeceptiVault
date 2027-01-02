@@ -221,3 +221,42 @@ def test_malformed_packet_rejected_cleanly():
         hdnax_engine.decrypt_multiblock_hdnax("Karachi@2026", "not-valid-b64!!!")
     with pytest.raises(ValueError):
         hdnax_engine.decrypt_multiblock_hdnax("Karachi@2026", base64.b64encode(b"short").decode("ascii"))
+
+
+def test_whiteboard_mathematical_example_verifier():
+    wb = hdnax_engine.verify_whiteboard_example(
+        dibits_str="10 10",
+        x0=0.4,
+        r=3.9,
+        iv="C",
+    )
+    assert wb["x_values"] == [0.936, 0.2336256]
+    assert wb["rule_indices"] == ["R1", "R2"]
+    assert wb["plaintext_dna"] == "CT"
+    assert wb["key_dna"] == "TG"
+    assert wb["ciphertext"] == "TG"
+    assert wb["recovered_dibits"] == "10 10"
+    assert wb["decrypted_secret"] == "PIN: 9482"
+
+
+def test_app_tab2_paste_ciphertext_string(tmp_path, monkeypatch):
+    monkeypatch.setattr(vault_db, "DB_PATH", str(tmp_path / "paste_test.db"))
+    vault_db.init_db()
+
+    records = [{"Record ID": "REC-9", "Service / Asset": "Demo", "Username / Identity": "u", "Secret / Token / PIN": "s", "Environment": "Prod", "Last Rotated": "2026-12-30"}]
+    pkt = hdnax_engine.encrypt_multiblock_hdnax(
+        "Karachi@2026",
+        json.dumps({"vault_type": "records", "records": records}).encode("utf-8"),
+        payload_type="records",
+    )["packet_b64"]
+
+    at = AppTest.from_file(ROOT / "app.py", default_timeout=15).run()
+    assert not at.exception
+
+    at.radio[1].set_value("Paste Ciphertext String").run()
+    at.text_area(key="pasted_ciphertext_input").set_value(pkt).run()
+    at.text_input(key="unlock_pw").set_value("Karachi@2026").run()
+    at.button[2].click().run()
+    assert not at.exception
+    assert at.session_state["last_unlock_result"]["target_label"] == "Manual Ciphertext Input"
+    assert at.session_state["last_unlock_result"]["envelope"]["records"] == records

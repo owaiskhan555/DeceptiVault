@@ -520,3 +520,89 @@ def run_cryptanalysis_lab(password: str, payload_bytes: bytes, packet_b64: str) 
         "tamper_filename": tamper_parsed.get("filename", ""),
         "tamper_fp": tamper_fp,
     }
+
+
+# =====================================================================
+# WHITEBOARD MATHEMATICAL EXAMPLE VERIFIER (PEN-AND-PAPER CHECK)
+# =====================================================================
+def verify_whiteboard_example(
+    dibits_str: str = "10 10",
+    x0: float = 0.4,
+    r: float = 3.9,
+    iv: str = "C",
+    secret_label: str = "PIN: 9482",
+) -> dict:
+    """Runs the 4-step pen-and-paper H-DNA-X logistic + 4-rule DNA-XOR-CBC verifier."""
+    tokens = dibits_str.strip().split()
+    if len(tokens) == 1 and len(tokens[0]) > 2 and len(tokens[0]) % 2 == 0:
+        tokens = [tokens[0][i : i + 2] for i in range(0, len(tokens[0]), 2)]
+    if not tokens or any(tok not in {"00", "01", "10", "11"} for tok in tokens):
+        raise ValueError("Dibits must be space-separated 2-bit pairs from {00, 01, 10, 11}, e.g. '10 10'.")
+    iv_upper = iv.strip().upper()
+    if iv_upper not in _BASE_TO_INT:
+        raise ValueError("Initial Vector (IV) must be one of A, C, G, or T.")
+    if not (0.0 < x0 < 1.0) or r <= 0.0:
+        raise ValueError("x0 must be in (0, 1) and r must be > 0.")
+
+    rules4 = DNA_RULES[:4]
+    inv_rules4 = [{v: k for k, v in rule.items()} for rule in rules4]
+
+    x_prev = x0
+    prev_cipher = iv_upper
+    steps: list[dict[str, str | int | float]] = []
+    x_values: list[float] = []
+    rule_indices: list[str] = []
+    p_dna_seq, k_dna_seq, c_dna_seq, rec_dibits = [], [], [], []
+
+    for idx, p_bits in enumerate(tokens, start=1):
+        x_curr = r * x_prev * (1.0 - x_prev)
+        frac = f"{abs(x_curr):.12f}".split(".")[1]
+        d1, d2 = int(frac[0]), int(frac[1])
+        rule_idx = d1 % 4
+        key_val = d2 % 4
+        p_val = int(p_bits, 2)
+
+        p_base = rules4[rule_idx][p_val]
+        k_base = rules4[rule_idx][key_val]
+        c_base = _INT_TO_BASE[_BASE_TO_INT[p_base] ^ _BASE_TO_INT[k_base] ^ _BASE_TO_INT[prev_cipher]]
+
+        dec_p_base = _INT_TO_BASE[_BASE_TO_INT[c_base] ^ _BASE_TO_INT[k_base] ^ _BASE_TO_INT[prev_cipher]]
+        rec_val = inv_rules4[rule_idx][dec_p_base]
+        rec_bits = f"{rec_val:02b}"
+
+        steps.append({
+            "Step": idx,
+            "x_i": round(x_curr, 7),
+            "1st/2nd Digits": f"{d1}, {d2}",
+            "Rule": f"R{rule_idx}",
+            "P Dibit": p_bits,
+            "Plaintext DNA": p_base,
+            "Key Dibit": f"{key_val:02b}",
+            "Key DNA": k_base,
+            "Prev Cipher": prev_cipher,
+            "Cipher DNA": c_base,
+            "Decrypted DNA": dec_p_base,
+            "Recovered Dibit": rec_bits,
+        })
+        x_values.append(round(x_curr, 7))
+        rule_indices.append(f"R{rule_idx}")
+        p_dna_seq.append(p_base)
+        k_dna_seq.append(k_base)
+        c_dna_seq.append(c_base)
+        rec_dibits.append(rec_bits)
+
+        x_prev = x_curr
+        prev_cipher = c_base
+
+    recovered_str = " ".join(rec_dibits)
+    decrypted_secret = secret_label if rec_dibits == tokens else f"Dibits({recovered_str})"
+    return {
+        "steps": steps,
+        "x_values": x_values,
+        "rule_indices": rule_indices,
+        "plaintext_dna": "".join(p_dna_seq),
+        "key_dna": "".join(k_dna_seq),
+        "ciphertext": "".join(c_dna_seq),
+        "recovered_dibits": recovered_str,
+        "decrypted_secret": decrypted_secret,
+    }
